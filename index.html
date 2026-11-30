@@ -100,6 +100,8 @@
             display: flex;
             justify-content: space-between;
             align-items: center;
+            flex-wrap: wrap;
+            gap: 6px;
         }
 
         input, select, button, textarea {
@@ -434,13 +436,13 @@
                     2. <b>直接複製 Excel 文字貼上</b> (格式: 姓名 性別 級數)：
                 </div>
                 <textarea id="dbBatchPasteInput" rows="3" placeholder="例如貼上：&#10;選手一 女 5級&#10;選手二 男 8級" style="width:100%; resize:none;"></textarea>
-                <button class="btn btn-primary btn-sm" onclick="importPastedText()">✨ 貼上資料匯入</button>
+                <button id="btnImportPastedText" class="btn btn-primary btn-sm" onclick="importPastedText()">✨ 貼上資料匯入</button>
             </div>
         </div>
 
         <div class="section">
             <div class="section-title">
-                <span>🗃️ 球員資料庫名單</span>
+                <span>🗃️ 球員資料庫名單 (<span id="dbCountBadge">0</span> 人)</span>
                 <div style="display:flex; gap:6px; align-items:center;">
                     <button class="btn btn-primary btn-sm" onclick="exportDbCSV()">📤 匯出資料庫 CSV 檔</button>
                     <div style="text-align:right;">
@@ -448,6 +450,10 @@
                         <div class="btn-note">(清除密碼：1234)</div>
                     </div>
                 </div>
+            </div>
+            <div style="display:flex; gap:6px; align-items:center; margin-bottom:6px;">
+                <input type="text" id="dbSearchInput" placeholder="🔍 搜尋姓名、性別或級數..." style="flex:1;" oninput="dbShowAll = false; renderDbPlayerList();">
+                <button id="btnDbToggleAll" class="btn btn-secondary btn-sm" style="display:none;" onclick="toggleDbShowAll()">顯示全部</button>
             </div>
             <div style="overflow-x:auto;">
                 <table class="manage-table">
@@ -613,10 +619,13 @@
         let speechQueue = [];
         let isSpeakingQueue = false;
 
+        /* 資料庫表格顯示控制 */
+        let dbShowAll = false;
+        const DB_PAGE_LIMIT = 50;
+
         window.onload = function() {
             const todayStr = getTodayLocalDateString();
             loadData();
-            // 每次開啟網頁都自動抓取當天日期，並同步更新 state 與畫面
             state.currentDate = todayStr;
             if (!state.dailySummaries) {
                 state.dailySummaries = {};
@@ -899,7 +908,9 @@
             document.getElementById('tabHistoryBtn').className = page === 'history' ? 'tab-btn active' : 'tab-btn';
             document.getElementById('tabManualBtn').className = page === 'manual' ? 'tab-btn active' : 'tab-btn';
 
-            if (page === 'history') {
+            if (page === 'db') {
+                renderDbPlayerList();
+            } else if (page === 'history') {
                 updateHistoryDateSelect();
                 renderHistory();
             }
@@ -961,14 +972,15 @@
                     activeP[field] = val;
                 }
                 saveData();
-                render();
+                renderWaitingList();
+                renderManageList();
             }
         }
 
         function removeDbPlayer(name) {
             state.dbPlayers = state.dbPlayers.filter(p => p.name.toLowerCase() !== name.toLowerCase());
             saveData();
-            render();
+            renderDbPlayerList();
         }
 
         function clearDb() {
@@ -977,6 +989,7 @@
             
             if (pwd === "1234") {
                 state.dbPlayers = [];
+                dbShowAll = false;
                 saveData();
                 render();
                 alert("已成功清空球員資料庫！");
@@ -1025,6 +1038,11 @@
             const lines = csvText.split(/\r\n|\n/).map(l => l.trim()).filter(l => l.length > 0);
             if (lines.length === 0) return;
 
+            const dbMap = new Map();
+            state.dbPlayers.forEach((p, idx) => dbMap.set(p.name.toLowerCase(), idx));
+            const activeMap = new Map();
+            state.players.forEach(p => activeMap.set(p.name.toLowerCase(), p));
+
             let addedCount = 0;
             const header = lines[0].split(',').map(h => h.replace(/"/g, '').trim());
             let nameIdx = header.findIndex(h => h.includes('姓名') || h.includes('名字') || h.includes('Name'));
@@ -1048,15 +1066,18 @@
 
                 let level = parseLevelText(cols[levelIdx]);
 
-                const existingIndex = state.dbPlayers.findIndex(p => p.name.toLowerCase() === name.toLowerCase());
-                if (existingIndex >= 0) {
-                    state.dbPlayers[existingIndex] = { name: state.dbPlayers[existingIndex].name, gender, level };
+                const key = name.toLowerCase();
+                if (dbMap.has(key)) {
+                    const existingIdx = dbMap.get(key);
+                    state.dbPlayers[existingIdx] = { name: state.dbPlayers[existingIdx].name, gender, level };
                 } else {
+                    const newIdx = state.dbPlayers.length;
                     state.dbPlayers.push({ name, gender, level });
+                    dbMap.set(key, newIdx);
                 }
 
-                const activePlayer = state.players.find(p => p.name.toLowerCase() === name.toLowerCase());
-                if (activePlayer) {
+                if (activeMap.has(key)) {
+                    const activePlayer = activeMap.get(key);
                     activePlayer.gender = gender;
                     activePlayer.level = level;
                 }
@@ -1068,49 +1089,91 @@
             alert(`成功匯入/更新 ${addedCount} 筆資料庫名單！`);
         }
 
-        function importPastedText() {
-            const rawText = document.getElementById('dbBatchPasteInput').value.trim();
+        async function importPastedText() {
+            const textarea = document.getElementById('dbBatchPasteInput');
+            const btn = document.getElementById('btnImportPastedText');
+            const rawText = textarea.value.trim();
             if (!rawText) { alert("請先貼上資料！"); return; }
 
             const lines = rawText.split(/\r\n|\n/).map(l => l.trim()).filter(l => l.length > 0);
-            let addedCount = 0;
+            if (lines.length === 0) return;
 
-            lines.forEach(line => {
-                const parts = line.split(/[\t,\s]+/).map(p => p.trim()).filter(p => p.length > 0);
-                if (parts.length > 0) {
+            if (btn) {
+                btn.disabled = true;
+                btn.innerText = `⏳ 匯入處理中 (0/${lines.length})...`;
+            }
+
+            const dbMap = new Map();
+            state.dbPlayers.forEach((p, idx) => dbMap.set(p.name.toLowerCase(), idx));
+
+            const activeMap = new Map();
+            state.players.forEach(p => activeMap.set(p.name.toLowerCase(), p));
+
+            let addedCount = 0;
+            const chunkSize = 50;
+
+            for (let i = 0; i < lines.length; i += chunkSize) {
+                const end = Math.min(i + chunkSize, lines.length);
+
+                for (let k = i; k < end; k++) {
+                    const parts = lines[k].split(/[\t,\s]+/).map(p => p.trim()).filter(p => p.length > 0);
+                    if (parts.length === 0) continue;
+
                     const name = extractOnlyName(parts[0]);
-                    if (!name) return;
+                    if (!name) continue;
 
                     let gender = '?';
                     let level = '?';
 
-                    for (let i = 1; i < parts.length; i++) {
-                        if (parts[i].includes('女')) gender = '女';
-                        if (parts[i].includes('男')) gender = '男';
-                        const parsedLvl = parseLevelText(parts[i]);
+                    for (let j = 1; j < parts.length; j++) {
+                        const token = parts[j];
+                        if (token.includes('女')) gender = '女';
+                        if (token.includes('男')) gender = '男';
+                        const parsedLvl = parseLevelText(token);
                         if (parsedLvl !== '?') level = parsedLvl;
                     }
 
-                    const existingIndex = state.dbPlayers.findIndex(p => p.name.toLowerCase() === name.toLowerCase());
-                    if (existingIndex >= 0) {
-                        state.dbPlayers[existingIndex] = { name: state.dbPlayers[existingIndex].name, gender, level };
+                    const key = name.toLowerCase();
+                    if (dbMap.has(key)) {
+                        const existingIdx = dbMap.get(key);
+                        state.dbPlayers[existingIdx] = { name: state.dbPlayers[existingIdx].name, gender, level };
                     } else {
+                        const newIdx = state.dbPlayers.length;
                         state.dbPlayers.push({ name, gender, level });
+                        dbMap.set(key, newIdx);
                     }
 
-                    const activePlayer = state.players.find(p => p.name.toLowerCase() === name.toLowerCase());
-                    if (activePlayer) {
+                    if (activeMap.has(key)) {
+                        const activePlayer = activeMap.get(key);
                         activePlayer.gender = gender;
                         activePlayer.level = level;
                     }
                     addedCount++;
                 }
-            });
 
-            document.getElementById('dbBatchPasteInput').value = '';
+                if (btn) {
+                    btn.innerText = `⏳ 匯入處理中 (${Math.min(end, lines.length)}/${lines.length})...`;
+                }
+
+                if (end < lines.length) {
+                    await new Promise(resolve => requestAnimationFrame(resolve));
+                }
+            }
+
+            textarea.value = '';
+            if (btn) {
+                btn.disabled = false;
+                btn.innerText = '✨ 貼上資料匯入';
+            }
+
             saveData();
             render();
             alert(`成功匯入/更新 ${addedCount} 筆資料庫名單！`);
+        }
+
+        function toggleDbShowAll() {
+            dbShowAll = !dbShowAll;
+            renderDbPlayerList();
         }
 
         function addBatchPlayers() {
@@ -1382,8 +1445,13 @@
             renderCourts();
             renderPreQueues();
             renderWaitingList();
-            renderDbPlayerList();
             renderManageList();
+            if (document.getElementById('pageDb').style.display !== 'none') {
+                renderDbPlayerList();
+            } else {
+                const badge = document.getElementById('dbCountBadge');
+                if (badge) badge.innerText = state.dbPlayers.length;
+            }
         }
 
         function renderCourts() {
@@ -1582,35 +1650,75 @@
 
         function renderDbPlayerList() {
             const container = document.getElementById('dbPlayerList');
-            container.innerHTML = '';
+            const badge = document.getElementById('dbCountBadge');
+            const toggleBtn = document.getElementById('btnDbToggleAll');
+            const searchVal = (document.getElementById('dbSearchInput')?.value || '').trim().toLowerCase();
 
-            state.dbPlayers.forEach(p => {
+            if (badge) badge.innerText = state.dbPlayers.length;
+
+            const filtered = searchVal
+                ? state.dbPlayers.filter(p =>
+                    p.name.toLowerCase().includes(searchVal) ||
+                    (p.gender && p.gender.toLowerCase().includes(searchVal)) ||
+                    (p.level && p.level.toLowerCase().includes(searchVal))
+                  )
+                : state.dbPlayers;
+
+            const shouldLimit = !searchVal && !dbShowAll && filtered.length > DB_PAGE_LIMIT;
+            const listToRender = shouldLimit ? filtered.slice(0, DB_PAGE_LIMIT) : filtered;
+
+            if (toggleBtn) {
+                if (!searchVal && filtered.length > DB_PAGE_LIMIT) {
+                    toggleBtn.style.display = 'inline-flex';
+                    toggleBtn.innerText = dbShowAll ? `收合 (顯示前 ${DB_PAGE_LIMIT} 筆)` : `顯示全部 (${filtered.length} 筆)`;
+                } else {
+                    toggleBtn.style.display = 'none';
+                }
+            }
+
+            if (listToRender.length === 0) {
+                container.innerHTML = `<tr><td colspan="4" style="color:#888; text-align:center; padding:10px;">${searchVal ? '找不到符合的球員資料' : '尚無球員資料'}</td></tr>`;
+                return;
+            }
+
+            const fragment = document.createDocumentFragment();
+            const levelOptionsHtml = [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18]
+                .map(l => `<option value="${l}級">${l}級</option>`).join('');
+
+            listToRender.forEach(p => {
+                const tr = document.createElement('tr');
                 let nameClass = 'name-male';
                 if (p.gender === '女') nameClass = 'name-female';
                 else if (p.gender === '?') nameClass = 'name-unknown';
 
-                container.innerHTML += `
-                    <tr>
-                        <td class="${nameClass}">${p.name}</td>
-                        <td>
-                            <select style="font-size:0.75rem; padding:2px;" onchange="updateDbPlayerField('${p.name}', 'gender', this.value)">
-                                <option value="男" ${p.gender === '男' ? 'selected' : ''}>👨 男</option>
-                                <option value="女" ${p.gender === '女' ? 'selected' : ''}>👩 女</option>
-                                <option value="?" ${p.gender === '?' ? 'selected' : ''}>❓ 未知</option>
-                            </select>
-                        </td>
-                        <td>
-                            <select style="font-size:0.75rem; padding:2px;" onchange="updateDbPlayerField('${p.name}', 'level', this.value)">
-                                <option value="?" ${p.level === '?' ? 'selected' : ''}>❓ 待定</option>
-                                ${[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18].map(l => `<option value="${l}級" ${p.level === `${l}級` ? 'selected' : ''}>${l}級</option>`).join('')}
-                            </select>
-                        </td>
-                        <td>
-                            <button class="btn btn-danger btn-sm" onclick="removeDbPlayer('${p.name}')">✕</button>
-                        </td>
-                    </tr>
+                tr.innerHTML = `
+                    <td class="${nameClass}"></td>
+                    <td>
+                        <select style="font-size:0.75rem; padding:2px;" onchange="updateDbPlayerField(this.dataset.name, 'gender', this.value)">
+                            <option value="男" ${p.gender === '男' ? 'selected' : ''}>👨 男</option>
+                            <option value="女" ${p.gender === '女' ? 'selected' : ''}>👩 女</option>
+                            <option value="?" ${p.gender === '?' ? 'selected' : ''}>❓ 未知</option>
+                        </select>
+                    </td>
+                    <td>
+                        <select style="font-size:0.75rem; padding:2px;" onchange="updateDbPlayerField(this.dataset.name, 'level', this.value)">
+                            <option value="?" ${p.level === '?' ? 'selected' : ''}>❓ 待定</option>
+                            ${levelOptionsHtml.replace(`value="${p.level}"`, `value="${p.level}" selected`)}
+                        </select>
+                    </td>
+                    <td>
+                        <button class="btn btn-danger btn-sm" onclick="removeDbPlayer(this.dataset.name)">✕</button>
+                    </td>
                 `;
+                tr.children[0].textContent = p.name;
+                tr.querySelectorAll('select')[0].dataset.name = p.name;
+                tr.querySelectorAll('select')[1].dataset.name = p.name;
+                tr.querySelector('button').dataset.name = p.name;
+                fragment.appendChild(tr);
             });
+
+            container.innerHTML = '';
+            container.appendChild(fragment);
         }
 
         function renderManageList() {
