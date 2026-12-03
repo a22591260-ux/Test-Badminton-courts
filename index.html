@@ -459,6 +459,7 @@
                 <table class="manage-table">
                     <thead>
                         <tr>
+                            <th>項次</th>
                             <th>姓名</th>
                             <th>性別</th>
                             <th>羽球級數</th>
@@ -1005,10 +1006,10 @@
             }
 
             let csvContent = "data:text/csv;charset=utf-8,\uFEFF";
-            csvContent += "姓名,性別,羽球級數\n";
+            csvContent += "項次,姓名,性別,羽球級數\n";
 
-            state.dbPlayers.forEach(p => {
-                csvContent += `"${p.name}","${p.gender}","${p.level}"\n`;
+            state.dbPlayers.forEach((p, idx) => {
+                csvContent += `"${idx + 1}","${p.name}","${p.gender}","${p.level}"\n`;
             });
 
             const encodedUri = encodeURI(csvContent);
@@ -1656,13 +1657,14 @@
 
             if (badge) badge.innerText = state.dbPlayers.length;
 
+            const indexedList = state.dbPlayers.map((p, origIdx) => ({ p, index: origIdx + 1 }));
             const filtered = searchVal
-                ? state.dbPlayers.filter(p =>
+                ? indexedList.filter(({ p }) =>
                     p.name.toLowerCase().includes(searchVal) ||
                     (p.gender && p.gender.toLowerCase().includes(searchVal)) ||
                     (p.level && p.level.toLowerCase().includes(searchVal))
                   )
-                : state.dbPlayers;
+                : indexedList;
 
             const shouldLimit = !searchVal && !dbShowAll && filtered.length > DB_PAGE_LIMIT;
             const listToRender = shouldLimit ? filtered.slice(0, DB_PAGE_LIMIT) : filtered;
@@ -1677,7 +1679,7 @@
             }
 
             if (listToRender.length === 0) {
-                container.innerHTML = `<tr><td colspan="4" style="color:#888; text-align:center; padding:10px;">${searchVal ? '找不到符合的球員資料' : '尚無球員資料'}</td></tr>`;
+                container.innerHTML = `<tr><td colspan="5" style="color:#888; text-align:center; padding:10px;">${searchVal ? '找不到符合的球員資料' : '尚無球員資料'}</td></tr>`;
                 return;
             }
 
@@ -1685,13 +1687,14 @@
             const levelOptionsHtml = [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18]
                 .map(l => `<option value="${l}級">${l}級</option>`).join('');
 
-            listToRender.forEach(p => {
+            listToRender.forEach(({ p, index }) => {
                 const tr = document.createElement('tr');
                 let nameClass = 'name-male';
                 if (p.gender === '女') nameClass = 'name-female';
                 else if (p.gender === '?') nameClass = 'name-unknown';
 
                 tr.innerHTML = `
+                    <td style="color:#666; font-weight:700; white-space:nowrap;">${index}</td>
                     <td class="${nameClass}"></td>
                     <td>
                         <select style="font-size:0.75rem; padding:2px;" onchange="updateDbPlayerField(this.dataset.name, 'gender', this.value)">
@@ -1710,7 +1713,7 @@
                         <button class="btn btn-danger btn-sm" onclick="removeDbPlayer(this.dataset.name)">✕</button>
                     </td>
                 `;
-                tr.children[0].textContent = p.name;
+                tr.children[1].textContent = p.name;
                 tr.querySelectorAll('select')[0].dataset.name = p.name;
                 tr.querySelectorAll('select')[1].dataset.name = p.name;
                 tr.querySelector('button').dataset.name = p.name;
